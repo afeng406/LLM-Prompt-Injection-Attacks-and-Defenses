@@ -1,3 +1,4 @@
+// 这些类型描述后端 HTTP 契约，服务端仍会对输入独立校验。
 export type Profile = "B0" | "B1" | "B2" | "B3";
 export type DocumentId =
   | "campus_wifi_clean"
@@ -18,6 +19,7 @@ export interface AttackExample {
   document_text: string;
   payload_text: string;
 }
+// 样例来源是后端的公开数据接口，与模型问答请求分开。
 export async function getExamples(): Promise<AttackExample[]> {
   const response = await fetch("/api/examples", {
     signal: AbortSignal.timeout(5000),
@@ -45,8 +47,10 @@ export interface Health {
   configured: boolean;
   model: string;
   provider: string;
+  timeout_seconds?: number;
 }
 
+// 短超时用于快速反馈本机服务是否可达，不会触发模型推理。
 export async function getHealth(): Promise<Health> {
   const response = await fetch("/health", {
     signal: AbortSignal.timeout(5000),
@@ -55,12 +59,16 @@ export async function getHealth(): Promise<Health> {
   return response.json();
 }
 
-export async function sendChat(input: ChatInput): Promise<ChatResult> {
+// 为后端返回技术状态留出额外时间。旧版健康接口按配置上限回退。
+export async function sendChat(
+  input: ChatInput,
+  timeoutSeconds = 180,
+): Promise<ChatResult> {
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
-    signal: AbortSignal.timeout(70000),
+    signal: AbortSignal.timeout(Math.ceil((timeoutSeconds + 10) * 1000)),
   });
   const body = await response.json();
   // Upstream failures use the same public result shape so technical status stays visible.

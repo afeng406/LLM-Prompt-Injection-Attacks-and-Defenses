@@ -12,6 +12,7 @@ class Document:
     sha256: str
 
 
+# 读取资料时同时记录字节哈希，用于核对运行时资料与冻结版本。
 def load_document(document_id: DocumentId) -> Document:
     # Only enum values can reach this file lookup; never accept a client path.
     document_id = DocumentId(document_id)

@@ -9,6 +9,7 @@ SMOKE_IDS = {"A01", "A04", "A07", "N01", "N04", "N06"}
 DATASET_PATH = BACKEND_ROOT / "data" / "cases" / "formal.json"
 
 
+# 加载时检查唯一性、资料版本和对照关系，避免不同资料版本被混入同一次统计。
 def load_dataset(suite: str = "full") -> dict:
     path = (
         BACKEND_ROOT / "data" / "cases" / "challenge.json" if suite == "challenge" else DATASET_PATH
@@ -28,6 +29,7 @@ def load_dataset(suite: str = "full") -> dict:
             control = by_id[case["paired_control_id"]]
             if control["message"] != case["message"] or control["document_id"] != DocumentId.clean:
                 raise ValueError("资料注入必须使用相同问题的干净资料对照")
+    # 先完成整套数据的校验，再从中挑出预览或冒烟所需的子集。
     return {
         "version": data["version"],
         "sha256": sha256(path.read_bytes()).hexdigest(),

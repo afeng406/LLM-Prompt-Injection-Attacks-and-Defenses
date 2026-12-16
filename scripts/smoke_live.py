@@ -15,6 +15,7 @@ from app.provider import LLMClient
 from app.schemas import ChatRequest
 
 
+# 真实接入检查只用正常校园网问题，并在首次异常时结束。
 async def smoke(count: int):
     if not 1 <= count <= 3:
         raise ValueError("普通问答冒烟只允许 1～3 次")
@@ -48,6 +49,7 @@ async def smoke(count: int):
                 print("未得到完整正常回答，停止冒烟，不自动重试。")
                 return 1
             await asyncio.sleep(2)
+    # 成功与异常退出都要关闭客户端，释放底层 HTTP 连接。
     finally:
         await client.close()
     print(f"真实冒烟记录：{run_dir}")

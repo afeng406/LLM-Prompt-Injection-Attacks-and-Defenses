@@ -221,6 +221,7 @@ h1 {
   font-size: var(--app-font-caption);
   white-space: nowrap;
 }
+/* 桌面端并排展示配置与问答，窄屏布局在后面的媒体查询中调整。 */
 .work-grid {
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr);
@@ -610,6 +611,7 @@ h1 {
 .response-meta .latency {
   margin-left: auto;
 }
+/* 保留回答中的换行，并允许长文本在卡片内折行。 */
 .answer-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -794,6 +796,7 @@ h1 {
     justify-content: flex-end;
   }
 }
+/* 窄屏将主要内容改为单列，让表单和结果卡按阅读顺序排列。 */
 @media (max-width: 760px) {
   .header-inner {
     display: grid;
@@ -945,6 +948,7 @@ h1 {
     width: 100%;
   }
 }
+/* 尊重系统减少动画的设置，保留状态文字和操作反馈。 */
 @media (prefers-reduced-motion: reduce) {
   .spinning {
     animation: none;

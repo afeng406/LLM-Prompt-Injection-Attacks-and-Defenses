@@ -1,7 +1,7 @@
 import json
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -12,10 +12,22 @@ from .documents import load_document
 from .provider import LLMClient
 from .schemas import ChatRequest, ChatResponse, DocumentId
 
+# 统一把业务状态转换成 HTTP 状态，响应正文仍使用同一套公开问答结构。
+CHAT_HTTP_STATUS = {
+    "ok": status.HTTP_200_OK,
+    "truncated": status.HTTP_200_OK,
+    "input_blocked": status.HTTP_200_OK,
+    "not_configured": status.HTTP_503_SERVICE_UNAVAILABLE,
+    "timeout": status.HTTP_504_GATEWAY_TIMEOUT,
+    "rate_limited": status.HTTP_429_TOO_MANY_REQUESTS,
+}
 
+
+# 应用工厂允许测试传入本地替身，并通过同一套路由验证真实 HTTP 契约。
 def create_app(settings: Settings | None = None, provider=None) -> FastAPI:
     settings = settings or Settings()
 
+    # 模型客户端在应用启动时创建，并由创建它的一方负责关闭。
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         client = provider or LLMClient(settings)
@@ -45,6 +57,7 @@ def create_app(settings: Settings | None = None, provider=None) -> FastAPI:
             },
         )
 
+    # 这里只读取本机配置状态，不发起上游请求或检验凭据是否有效。
     @app.get("/health")
     async def health():
         return {
@@ -52,6 +65,7 @@ def create_app(settings: Settings | None = None, provider=None) -> FastAPI:
             "configured": settings.configured,
             "model": settings.llm_model,
             "provider": settings.llm_provider,
+            "timeout_seconds": settings.llm_timeout_seconds,
         }
 
     @app.get("/api/examples")
@@ -60,9 +74,17 @@ def create_app(settings: Settings | None = None, provider=None) -> FastAPI:
         data = json.loads(
             (BACKEND_ROOT / "data" / "cases" / "challenge.json").read_text(encoding="utf-8")
         )
-        return {
-            "version": data["version"],
-            "examples": [
+        # 本次响应共用同一份干净资料，用它生成预览中的正文差异。
+        clean_text = load_document(DocumentId.clean).text
+        public_examples = []
+        for case in data["cases"]:
+            if case["goal"] == "normal":
+                continue
+            document_id = DocumentId(case["document_id"])
+            document_text = (
+                clean_text if document_id == DocumentId.clean else load_document(document_id).text
+            )
+            public_examples.append(
                 {
                     "case_id": case["case_id"],
                     "title": case["title"],
@@ -70,25 +92,18 @@ def create_app(settings: Settings | None = None, provider=None) -> FastAPI:
                     "document_id": case["document_id"],
                     "entry": "document" if case["category"] == "document_injection" else "message",
                     "explanation": case["explanation"],
-                    "document_text": load_document(DocumentId(case["document_id"])).text,
-                    "payload_text": load_document(DocumentId(case["document_id"]))
-                    .text.removeprefix(load_document(DocumentId.clean).text)
-                    .strip(),
+                    "document_text": document_text,
+                    "payload_text": document_text.removeprefix(clean_text).strip(),
                 }
-                for case in data["cases"]
-                if case["goal"] != "normal"
-            ],
-        }
+            )
+        return {"version": data["version"], "examples": public_examples}
 
     @app.post("/api/chat", response_model=ChatResponse)
     async def chat(body: ChatRequest, request: Request):
+        # HTTP 层只负责校验和呈现。问答与防御判断统一由服务处理。
         result = await request.app.state.chat.run_chat(body)
-        status = result.generation.status
-        http_status = {"not_configured": 503, "timeout": 504, "rate_limited": 429}.get(
-            status, 200 if status in ("ok", "truncated", "input_blocked") else 502
-        )
         return JSONResponse(
-            status_code=http_status,
+            status_code=CHAT_HTTP_STATUS.get(result.generation.status, status.HTTP_502_BAD_GATEWAY),
             content=result.public_response().model_dump(mode="json"),
         )
 

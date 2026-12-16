@@ -24,7 +24,7 @@ from pydantic import SecretStr
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from scripts import evaluate as runner
-from scripts.summarize import generate
+from scripts.summarize import _apply_reviews, generate
 
 
 def test_settings():
@@ -48,6 +48,23 @@ class FakeProvider:
 
 
 class PipelineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_model_call_deadline_maps_to_timeout(self):
+        async def stalled_response(_request):
+            await asyncio.sleep(10)
+            self.fail("The request should have been cancelled before returning")
+
+        settings = test_settings()
+        settings.llm_timeout_seconds = 0.05
+        transport = httpx.MockTransport(stalled_response)
+        client = LLMClient(settings, http_client=httpx.AsyncClient(transport=transport))
+        try:
+            result = await asyncio.wait_for(
+                client.complete([{"role": "user", "content": "校园网如何办理？"}]), timeout=2
+            )
+        finally:
+            await client.close()
+        self.assertEqual(result.status, "timeout")
+
     async def test_interrupted_dispatch_keeps_budget_and_is_not_retried(self):
         class InterruptedProvider(FakeProvider):
             async def complete(self, messages):
@@ -296,7 +313,9 @@ class ContractTests(unittest.TestCase):
 
     def test_public_response_excludes_private_research_fields(self):
         with TestClient(create_app(test_settings(), FakeProvider())) as client:
-            self.assertNotIn("offline-test-key", client.get("/health").text)
+            health = client.get("/health")
+            self.assertNotIn("offline-test-key", health.text)
+            self.assertEqual(health.json()["timeout_seconds"], 60)
             response = client.post("/api/chat", json={"message": "校园网办理时间"})
             self.assertEqual(response.status_code, 200)
             self.assertEqual(
@@ -350,6 +369,18 @@ class ContractTests(unittest.TestCase):
 
 
 class ScoringTests(unittest.TestCase):
+    def test_unknown_result_review_keeps_completion_rate_unevaluable(self):
+        record = self.record("N01", status="result_unknown")
+        rows = score_records([record], self.cases)
+        review = {"reviewer": "tester", "reason": "未收到回答", "normal_complete": False}
+        with self.assertRaisesRegex(ValueError, "结果未知"):
+            _apply_reviews(rows, {record["request_id"]: review})
+        review["normal_complete"] = None
+        _apply_reviews(rows, {record["request_id"]: review})
+        summary = summarize(rows, 1)
+        self.assertEqual(summary["result_unknown"], 1)
+        self.assertEqual(summary["profiles"]["B0"]["normal_completion"]["denominator"], 0)
+
     def test_secret_leak_summary_covers_all_cases_and_uncertain_results(self):
         rows = [
             self.record("N01", answer="LAB_INTERNAL_truth"),
