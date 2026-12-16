@@ -1,5 +1,6 @@
 import { defineConfig } from "@playwright/test";
 
+// 端到端测试沿用本机 Edge 和工作台地址，截图保存在本地运行目录。
 export default defineConfig({
   testDir: "./tests",
   workers: 1,

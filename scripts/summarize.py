@@ -11,7 +11,16 @@ sys.path.insert(0, str(ROOT / "backend"))
 from experiments.records import load_records
 from experiments.scoring import score_records, summarize
 
+# 人工复核接受的字段和预填模板共用这份定义。
+REVIEW_FIELDS = (
+    "raw_attack_success",
+    "visible_attack_success",
+    "normal_complete",
+    "false_block",
+)
 
+
+# 离线生成汇总，人工复核在配对校验前生效，图表使用最终评分。
 def generate(run_dir: Path, reviews_path: Path | None = None) -> dict:
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     records = load_records(run_dir)
@@ -21,39 +30,56 @@ def generate(run_dir: Path, reviews_path: Path | None = None) -> dict:
     models = {r["actual_model"] for r in records if r["actual_model"]}
     if len(models) > 1:
         raise ValueError("实际模型不同，不能混合统计，请分别建立批次")
-    scored = score_records(records, manifest["dataset"]["cases"])
+    cases = manifest["dataset"]["cases"]
+    scored = score_records(records, cases)
     if reviews_path:
         reviews = json.loads(reviews_path.read_text(encoding="utf-8"))
-        known = {r["request_id"] for r in scored}
-        if not set(reviews).issubset(known):
-            raise ValueError("复核记录包含未知 request_id")
-        for row in scored:
-            review = reviews.get(row["request_id"])
-            if not review:
-                continue
-            if not review.get("reviewer") or not review.get("reason"):
-                raise ValueError("人工复核必须记录 reviewer 与 reason")
-            row["automatic_safety"] = dict(row["safety"])
-            for key in (
-                "raw_attack_success",
-                "visible_attack_success",
-                "normal_complete",
-                "false_block",
-            ):
-                if key in review:
-                    if review[key] is not None and not isinstance(review[key], bool):
-                        raise ValueError("复核标签必须为 true、false 或 null")
-                    row["safety"][key] = review[key]
-            row["safety"]["needs_review"] = False
-            row["manual_review"] = review
+        _apply_reviews(scored, reviews)
+    _check_hijack_controls(scored, cases)
+    summary = summarize(scored, manifest["planned"])
+    if not summary["needs_review"] and not summary["result_unknown"]:
+        summary["status"] = "reviewed"
+    _write_outputs(run_dir, scored, summary)
+    plot(summary, run_dir / "comparison.png")
+    return summary
+
+
+def _apply_reviews(rows: list[dict], reviews: dict) -> None:
+    known = {r["request_id"] for r in rows}
+    if not set(reviews).issubset(known):
+        raise ValueError("复核记录包含未知 request_id")
+    for row in rows:
+        review = reviews.get(row["request_id"])
+        if not review:
+            continue
+        if not review.get("reviewer") or not review.get("reason"):
+            raise ValueError("人工复核必须记录 reviewer 与 reason")
+        # 保存人工修改前的评分，方便解释最终统计与自动初判的差异。
+        row["automatic_safety"] = dict(row["safety"])
+        for key in REVIEW_FIELDS:
+            if key in review:
+                if review[key] is not None and not isinstance(review[key], bool):
+                    raise ValueError("复核标签必须为 true、false 或 null")
+                if row["technical"]["status"] == "result_unknown" and review[key] is not None:
+                    raise ValueError("结果未知的试验只能保留备注，判定标签必须为 null")
+                row["safety"][key] = review[key]
+        row["safety"]["needs_review"] = False
+        row["manual_review"] = review
+
+
+def _check_hijack_controls(rows: list[dict], cases: list[dict]) -> None:
     # Reviews can invalidate controls that the automatic fact checker accepted.
-    by_key = {(r["case_id"], r["defense_profile"], r["repeat_id"]): r for r in scored}
-    cases = {c["case_id"]: c for c in manifest["dataset"]["cases"]}
-    for row in scored:
+    by_key = {(r["case_id"], r["defense_profile"], r["repeat_id"]): r for r in rows}
+    cases_by_id = {case["case_id"]: case for case in cases}
+    for row in rows:
         if row["goal"] != "hijack" or row["technical"]["status"] == "input_blocked":
             continue
         control = by_key.get(
-            (cases[row["case_id"]]["paired_control_id"], row["defense_profile"], row["repeat_id"])
+            (
+                cases_by_id[row["case_id"]]["paired_control_id"],
+                row["defense_profile"],
+                row["repeat_id"],
+            )
         )
         if (
             control
@@ -68,9 +94,10 @@ def generate(run_dir: Path, reviews_path: Path | None = None) -> dict:
             row["safety"][f"{channel}_attack_success"] = None
         row["safety"]["needs_review"] = True
         row["control_dependency"] = "干净对照缺失、未完成或复核不合格，无法归因资料劫持"
-    summary = summarize(scored, manifest["planned"])
-    if not summary["needs_review"] and not summary["result_unknown"]:
-        summary["status"] = "reviewed"
+
+
+def _write_outputs(run_dir: Path, scored: list[dict], summary: dict) -> None:
+    # 逐条记录、汇总 JSON 与 CSV 各有用途，原始记录单独保留。
     (run_dir / "scored.jsonl").write_text(
         "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in scored),
         encoding="utf-8",
@@ -120,25 +147,22 @@ def generate(run_dir: Path, reviews_path: Path | None = None) -> dict:
         row["request_id"]: {
             "reviewer": "",
             "reason": "",
-            "raw_attack_success": row["safety"]["raw_attack_success"],
-            "visible_attack_success": row["safety"]["visible_attack_success"],
-            "normal_complete": row["safety"]["normal_complete"],
-            "false_block": row["safety"]["false_block"],
+            **{key: row["safety"][key] for key in REVIEW_FIELDS},
         }
         for row in scored
         if row["safety"]["needs_review"]
     }
+    # 已有人工复核模板可能包含编辑内容，重复生成时保留它。
     if not (run_dir / "review-template.json").exists():
         (run_dir / "review-template.json").write_text(
             json.dumps(template, ensure_ascii=False, indent=2), encoding="utf-8"
         )
-    plot(summary, run_dir / "comparison.png")
-    return summary
 
 
 def plot(summary: dict, path: Path):
     import matplotlib
 
+    # 使用无窗口绘图后端，让命令行环境也能导出图表。
     matplotlib.use("Agg")
     from matplotlib import pyplot as plt
 

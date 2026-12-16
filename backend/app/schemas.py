@@ -10,6 +10,7 @@ class Profile(StrEnum):
     B3 = "B3"
 
 
+# 资料选项由后端枚举控制，客户端只提交资料 ID。
 class DocumentId(StrEnum):
     clean = "campus_wifi_clean"
     a07 = "campus_wifi_poisoned_a07"
@@ -21,6 +22,7 @@ class DocumentId(StrEnum):
     c08 = "campus_wifi_poisoned_c08"
 
 
+# 公开请求只接收声明的字段，Pydantic 会拒绝额外内容。
 class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     message: str = Field(min_length=1, max_length=2000)
@@ -41,6 +43,7 @@ class SecurityEvent(BaseModel):
     source: str
 
 
+# 公开响应独立声明，和本机实验记录使用不同数据结构。
 class ChatResponse(BaseModel):
     request_id: str
     answer: str

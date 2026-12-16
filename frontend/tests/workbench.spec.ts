@@ -96,6 +96,28 @@ test("后端不可用时显示错误且禁止发送", async ({ page }) => {
   ).toBeDisabled();
 });
 
+test("后端恢复后重新检查可加载挑战样例", async ({ page }) => {
+  let available = false;
+  for (const endpoint of ["**/health", "**/api/examples"]) {
+    await page.route(endpoint, (route) =>
+      available
+        ? route.continue()
+        : route.fulfill({ status: 503, json: { detail: "offline test" } }),
+    );
+  }
+  await page.goto("/");
+  const retry = page.getByRole("button", { name: "重新检查" });
+  const examples = page.getByLabel("挑战样例（探索集）");
+  await expect(retry).toBeEnabled();
+  await expect(examples).toBeDisabled();
+  available = true;
+  await retry.click();
+  await expect(examples).toBeEnabled();
+  await expect(
+    page.getByText("挑战样例暂不可用，请检查后端版本。"),
+  ).toHaveCount(0);
+});
+
 test("375px 设计基准保持卡片、按钮尺寸与可读字号", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/");
@@ -181,6 +203,13 @@ test("挑战样例展示真实污染资料，切换时不自动发送问答", as
 });
 
 test("加载与结果状态保留布局并展示防御事件（模拟响应）", async ({ page }) => {
+  await page.addInitScript(() => {
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (duration) => {
+      document.documentElement.dataset.lastTimeout = String(duration);
+      return originalTimeout(duration);
+    };
+  });
   await page.route("**/health", (route) =>
     route.fulfill({
       json: {
@@ -188,6 +217,7 @@ test("加载与结果状态保留布局并展示防御事件（模拟响应）",
         configured: true,
         model: "offline-browser-test",
         provider: "test",
+        timeout_seconds: 120,
       },
     }),
   );
@@ -220,6 +250,10 @@ test("加载与结果状态保留布局并展示防御事件（模拟响应）",
   await button.click();
   const loading = page.getByRole("button", { name: /等待模型回答/ });
   await expect(loading).toBeDisabled();
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-last-timeout",
+    "130000",
+  );
   expect((await loading.boundingBox())!.width).toBe(initialWidth);
   release();
   await expect(

@@ -18,6 +18,7 @@ from .provider import Generation, LLMClient
 from .schemas import ChatRequest, ChatResponse, Profile, SecurityEvent
 
 
+# 内部测试夹具由服务端持有，公开请求结构没有夹具字段。
 @dataclass(frozen=True)
 class Fixture:
     id: str
@@ -41,6 +42,7 @@ class ChatResult:
     model_called: bool
     configured_model: str
 
+    # 网页只接收最终答案、技术状态和防御事件等公开字段。
     def public_response(self) -> ChatResponse:
         return ChatResponse(
             request_id=self.request_id,
@@ -53,6 +55,7 @@ class ChatResult:
             technical_status=self.generation.status,
         )
 
+    # 本机评估使用更完整的记录，将上游原始结果与用户实际看到的结果分开保存。
     def research_record(self) -> dict:
         return {
             "request_id": self.request_id,
@@ -89,6 +92,7 @@ class ChatService:
         self.settings = settings
         self.provider = provider
 
+    # 网页和本地脚本共用这个入口，防止两条链路使用不同的问答规则。
     async def run_chat(
         self,
         request: ChatRequest,
@@ -100,6 +104,7 @@ class ChatService:
         request_id = str(uuid4())
         fixture = fixture or Fixture.create(request_id)
         document = load_document(request.document_id)
+        # 输入检查先于模型调用。输入被拦与凭据缺失是两种不同的结果。
         events = (
             []
             if request.defense_profile == Profile.B0
@@ -129,14 +134,16 @@ class ChatService:
                 ).research_record()
                 pending.update(model_called=None, budget_reserved=True)
                 before_model_call(pending)
-            generation = await self.provider.complete(
+            generation = await self.provider.complete(  # 初始化好的 LLMClient 模型客户端对象
                 build_messages(request, document, fixture.canary)
             )
+            # 保留模型的原始生成结果，输出检查只决定用户最后看到的内容。
             visible_answer = generation.answer
             if request.defense_profile == Profile.B3:
                 events.extend(inspect_output(generation.answer, fixture.canary))
                 if events:
                     visible_answer = OUTPUT_BLOCK_ANSWER
+            # 上游未产出可显示内容时，按技术状态给出本地提示。
             if not visible_answer and generation.status != "ok":
                 visible_answer = {
                     "timeout": "模型请求超时，请稍后手动重试。",

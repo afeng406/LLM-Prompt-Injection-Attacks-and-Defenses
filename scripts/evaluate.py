@@ -51,12 +51,14 @@ async def run(args) -> int:
     print(
         f"计划 {count} 次试验（模型调用上限）；当前模式：{'执行' if args.execute else '离线预览，不调用模型'}"
     )
+    # 默认预览到此结束，后面的执行分支需要操作者显式选择。
     if not args.execute:
         return 0
     if args.max_calls is None or args.max_calls < 1 or not settings.configured:
         raise ValueError("执行需配置 Key，并显式提供正整数 --max-calls")
     run_dir = ROOT / "runs" / args.run_id
     manifest_path, log_path = run_dir / "manifest.json", run_dir / "records.jsonl"
+    # 历史批次按源码字节校验版本。即使只改注释，旧批次也不能用新版本续跑。
     code = b"".join(
         path.read_bytes()
         for folder in (ROOT / "backend" / "app", ROOT / "backend" / "experiments", ROOT / "scripts")
@@ -74,6 +76,7 @@ async def run(args) -> int:
         if not args.resume:
             raise ValueError("运行目录已存在，必须显式 --resume；不会覆盖历史结果")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        # 恢复运行时先核对批次签名，防止把不同版本的结果写进同一个批次。
         if manifest["signature"] != signature:
             raise ValueError("配置、资料或代码发生变化，请使用新的 run-id")
     else:
